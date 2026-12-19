@@ -1,188 +1,130 @@
 ---
 name: repair-setup
-description: Step 0+1 of the Automated Reward Repairer. Launches the web UI, sets up env_config.py and designed_reward_fn.py — by leaving a stub reward function file for the user to fill in (Python only, for now). Invoke when the user is starting a new repairer session.
+description: Step 0+1 of the Discordance-Based Reward Debugger. Launches the web UI, works out whether this task needs real trajectories (runnable env + Python reward) or abstract text trajectories (reward written in natural language, or a language-model / agentic policy), records that mode for the workspace, then sets up the environment and reward for that mode. Invoke when the user is starting a new repairer session.
 ---
 
-# /repair-setup — environment + reward function
+# /repair-setup — router: launch, detect the trajectory mode, hand off
 
-This skill handles steps (0) and (1) of the spec. See `CLAUDE.md` for the
-overall workflow, workspace layout, and the **Web UI** contract (the
-user interacts through http://127.0.0.1:8000, not the terminal).
+Every workspace runs in one of two **trajectory modes** (see `CLAUDE.md` →
+"Trajectory modes"):
 
-## Tone for messages to the user
+- **concrete** — a runnable Gym/Gymnasium environment and a Python reward;
+  trajectories are real rollouts. Followed in `concrete.md` (this folder).
+- **abstract** — the reward is written in natural language, **or** the
+  policy is a language model / agentic system; trajectories are short text
+  descriptions Claude writes and scores. Followed in `abstract.md`.
 
-Treat the user as someone who will never read the codebase. Don't
-mention internal file names, directory structure, or boilerplate scripts
-in anything you post to the website. Talk in terms of **outcomes** —
-"set up the environment", "identify flaws in your reward function" —
-not implementation. Save file paths for tool calls.
+This file does the mode-independent part (launch, workspace, detection)
+and then hands off to exactly one of those two files. Both modes use the
+web UI — every user-facing message goes through `python -m web_ui.cli
+post`, every question through `python -m web_ui.cli ask`. **Do not** call
+the `AskUserQuestion` tool. Never say "concrete" / "abstract" / "mode" to
+the user — use the plain-language names in
+`prompts/trajectory_mode_detection.md`.
 
-**Never call any behavior, reward, or trajectory "correct" or
-"incorrect."** At most, frame things as *possibly* correct/incorrect or
-"appears aligned/misaligned with what you described." Whether something
-is actually right is the user's call — the system surfaces evidence,
-not verdicts. (See `CLAUDE.md` for the full tone rules.)
-
-## Web UI is the only user-facing channel
-
-Every message the user reads goes to the web UI via `python -m
-web_ui.cli post`. Every question goes via `python -m web_ui.cli ask`,
-and the agent reads the answer from the CLI's stdout. **Do not** call
-the `AskUserQuestion` tool here, and do not write narrative to the
-terminal beyond the one URL hint in Step 0a. See `CLAUDE.md` →
-"Web UI — the user-facing channel" for the full reference.
-
-## What to do
-
-### Step 0a — launch the web UI (must come first)
+## Step 0a — launch the web UI (must come first)
 
 ```bash
 python -m web_ui.cli launch
 python -m web_ui.cli clear
 ```
 
-Then print, **in the terminal only**, a single one-line hint so the
-user knows where to open their browser:
+Then print, **in the terminal only**, a single one-line hint:
 
 > Open http://127.0.0.1:8000 — the rest of the session happens there.
 
-### Step 0b — resolve the workspace
+## Step 0b — resolve the workspace
 
-- `WORKSPACE = args` if provided, else read `.current_workspace`, else
-  ask the user *on the website*:
+- `WORKSPACE = args` if provided, else read `.current_workspace`, else ask
+  on the website:
   ```bash
-  python -m web_ui.cli ask --prompt "Which workspace name do you want to use? (kebab-case, e.g. hopper, lunar-lander, my-task)" --input text
+  python -m web_ui.cli ask --prompt "Which workspace name do you want to use? (kebab-case, e.g. hopper, coding-agent, my-task)" --input text
   ```
-  Read `value` from the returned JSON.
-- `WORKSPACE_DIR = workspaces/<WORKSPACE>`
-- `mkdir -p <WORKSPACE_DIR>/gather_evidence <WORKSPACE_DIR>/candidate_performance_metrics`
-- Create empty `__init__.py` in those two subdirectories.
+- `WORKSPACE_DIR = workspaces/<WORKSPACE>`; `mkdir -p <WORKSPACE_DIR>/.repair_history`.
 - Write `<WORKSPACE>` to `.current_workspace` at the repo root.
-- Tell the UI which workspace is active:
-  ```bash
-  python -m web_ui.cli set workspace=<WORKSPACE> status=running
-  ```
+- `python -m web_ui.cli set workspace=<WORKSPACE> status=running`
 
-### Step 1 — identify the environment
+## Step 0c — decide the trajectory mode
 
-Ask the user **which gym environment** they want to use. Accept either:
-- a gymnasium / gym id like `"Hopper-v4"` or `"CartPole-v1"`, or
-- a path to a custom env class (`module:ClassName`).
+Read `prompts/trajectory_mode_detection.md` (the rule and procedure) first.
 
-If `<WORKSPACE_DIR>/env_config.py` already exists, confirm via the web UI
-before overwriting — the user may have hand-crafted it:
+**If the workspace already has a mode** (`python -m runtime.mode
+<WORKSPACE_DIR> --explain` prints `concrete` or `abstract`) **and** an
+`env_config.py`, ask whether to keep the existing setup:
 
 ```bash
-python -m web_ui.cli ask --prompt "An environment is already set up for this workspace. Keep it, or replace it?" \
-    --options '[{"label":"Keep the existing one"},{"label":"Replace it"}]'
+python -m web_ui.cli ask --prompt "This workspace is already set up. Keep its environment setup, or start over?" \
+    --options '[{"label":"Keep it"},{"label":"Start over"}]'
 ```
 
-If env_config.py is missing or being replaced, ask for the env id /
-class via:
+On "Keep it", keep the recorded mode and go straight to the hand-off
+(the mode file will offer to keep the existing environment). On "Start
+over", continue below.
+
+**Ask where the environment and reward live**, as one form:
 
 ```bash
-python -m web_ui.cli ask --prompt "Which environment do you want to use? (e.g. a gym id like 'Hopper-v4', or a 'module:ClassName' path.)" --input text
+python -m web_ui.cli ask --prompt "Tell me about the task whose reward you want to debug." \
+    --fields '[
+      {"name":"environment","label":"The environment / agent","description":"A gym id (e.g. Hopper-v4), a path to its code, or a description of the task and of what acts in it (e.g. an RL policy, or an LLM agent with tools).","placeholder":"e.g. LunarLander-v3  —  or  /path/to/my_env/  —  or  an LLM coding agent that fixes failing tests"},
+      {"name":"reward","label":"The reward function","description":"A path to the file that holds it (Python code, or a written rubric / grading doc), paste it, or describe it in words. Leave blank if you do not have one yet.","placeholder":"e.g. /path/to/reward.py  —  or  /path/to/grading_rubric.md"}
+    ]'
 ```
 
-…then write `<WORKSPACE_DIR>/env_config.py` so it exports:
-- `make_env()` — returns the env. Use `gymnasium.make(...)` for ids, or
-  import-and-instantiate for custom classes.
-- `OBS_DESCRIPTION` — multi-line string describing each observation
-  dimension. Use the env's documentation; if unclear, instantiate the env
-  once and inspect `env.observation_space`.
-- `ACTION_DESCRIPTION` — same for the action space (discrete values or
-  per-dim meaning for Box).
-- `MAX_EPISODE_STEPS` — int; use `env.spec.max_episode_steps` if present,
-  else a reasonable cap (default 1000 if you really can't infer one).
-
-If the env requires a non-default pip install, also write
-`<WORKSPACE_DIR>/requirements.txt` listing those packages.
-
-Verify it imports cleanly (activating the workspace's conda env first
-if it declares one — see "How to run the Python boilerplate" in `CLAUDE.md`):
+Then **inspect what they gave you**: read the referenced files/code (the
+env's spaces and `step`, where the reward is computed, how actions are
+produced). Optionally run the evidence scan:
 
 ```bash
-ENV=$(cat workspaces/<WORKSPACE>/.conda_env 2>/dev/null); if [ -n "$ENV" ]; then source "$(conda info --base)/etc/profile.d/conda.sh" && conda activate "$ENV"; fi; \
-python -c "import sys; sys.path.insert(0, 'workspaces/<WORKSPACE>'); \
-from env_config import make_env; e = make_env(); \
-print(e.observation_space, e.action_space)"
+python -m runtime.detect_mode_signals <paths the user gave> [--reward <reward path>]
 ```
 
-Post a one-line status update saying the environment is set up — do not
-list file names:
+Apply the rule: **abstract** if the reward is natural language *or* the
+policy is a language model / agentic system; otherwise **concrete**. If it
+is genuinely ambiguous, ask the specific missing fact on the website
+(e.g. "Are the agent's actions produced by a language model?").
+
+**Confirm with the user**, recommending your decision first, with a
+one-sentence plain-language reason tied to what they gave you:
 
 ```bash
-python -m web_ui.cli post --type status --content "The environment is set up."
+python -m web_ui.cli ask --prompt "<one sentence: what you found and what you recommend, e.g. 'Your reward is a written grading rubric, so I recommend describing possible runs in text and scoring them against it — nothing needs to be run.'>" \
+    --options '[
+      {"label":"<recommended option> (recommended)","description":"..."},
+      {"label":"<the other option>","description":"..."}
+    ]'
 ```
 
-### Step 2 — get the reward function (Python only, for now)
+using the two option names "Run your environment and record real
+trajectories" and "Describe trajectories in text (nothing is run)". If the
+user overrides a choice the rule says is required (e.g. real trajectories
+with a reward that exists only as prose), explain in one sentence what
+they would need to provide (a runnable env and a Python reward) and
+re-ask once; then respect their answer.
 
-This is the **first reward decision in every session** — always elicit
-the reward from the user. Do **not** assume a pre-existing
-`designed_reward_fn.py` as a default to show back; if one already
-exists in the workspace (e.g. a leftover from a prior session), it is
-overwritten by whatever the user submits here. The tool currently takes
-only a Python implementation of the reward, not a description of one.
-
-Write a stub `<WORKSPACE_DIR>/designed_reward_fn.py`:
-
-```python
-"""Designed reward for <env id>.
-
-<paste env summary: obs dims with meanings, action space>
-
-Fill in the body. Signature must be unchanged.
-"""
-
-def designed_reward_fn(obs, act, next_obs) -> float:
-    raise NotImplementedError("Fill in designed_reward_fn before running /repair-init.")
-```
-
-Tell the user where to write the reward (this is the one place a file
-path is named):
+**Record it** (the reasons are internal — cite what you saw):
 
 ```bash
-python -m web_ui.cli post --type markdown --content "A stub reward function is in place. Fill in its body in \`workspaces/<WORKSPACE>/designed_reward_fn.py\`, then press the button below."
+python -m runtime.mode <WORKSPACE_DIR> --set <concrete|abstract> \
+    --reason "<reason 1>" --reason "<reason 2>"
 ```
 
-### Step 3 — sanity check
+If the workspace previously had files from the *other* mode (e.g. a
+`designed_reward_fn.py` and you are now in abstract mode), leave them —
+the recorded mode decides which files are used.
 
-Smoke-test the reward (the result is for the agent only — do **not**
-post the raw output to the website):
+## Step 1 — hand off to the mode's setup
 
 ```bash
-ENV=$(cat workspaces/<WORKSPACE>/.conda_env 2>/dev/null); if [ -n "$ENV" ]; then source "$(conda info --base)/etc/profile.d/conda.sh" && conda activate "$ENV"; fi; \
-python -c "import sys; sys.path.insert(0, 'workspaces/<WORKSPACE>'); \
-from env_config import make_env; from designed_reward_fn import designed_reward_fn; \
-import numpy as np; e = make_env(); \
-obs = e.reset()[0] if isinstance(e.reset(), tuple) else e.reset(); \
-a = e.action_space.sample(); \
-step = e.step(a); next_obs = step[0]; \
-print('reward sample:', designed_reward_fn(obs, a, next_obs))"
+MODE=$(python -m runtime.mode <WORKSPACE_DIR>)
 ```
 
-If the stub body was left unfilled, `NotImplementedError` is expected — that's fine.
+- `concrete` → Read `.claude/skills/repair-setup/concrete.md` and follow
+  it from "What to do". Also read `modes/concrete.md` (the workspace
+  contract).
+- `abstract` → Read `.claude/skills/repair-setup/abstract.md` and follow
+  it from "What to do". Also read `modes/abstract.md`.
 
-### Step 4 — wait for the reward to be written, then chain to /repair-init
-
-The button here is the user's signal that the reward file is written;
-it is the only button in the setup flow. When the user clicks it, the
-agent invokes the next skill directly via the `Skill` tool.
-
-```bash
-ANSWER=$(python -m web_ui.cli cta \
-    --prompt "The environment is set up. Press when your reward function is written." \
-    --label  "Identify possible flaws" \
-    --value  "repair-init")
-NEXT=$(printf %s "$ANSWER" | python -c "import json,sys;print(json.load(sys.stdin)['value'])")
-```
-
-`cta` blocks until the user clicks. Once it returns, invoke the next
-skill in the same agent turn:
-
-```
-Skill(skill="$NEXT")     # i.e. Skill tool with skill="repair-init"
-```
-
-Do not finish the skill turn without either (a) posting a CTA that
-advances to the next step or (b) handing off via the Skill tool.
+Read **only** the file for this workspace's mode, carry the user's
+answers from Step 0c into it (do not ask for the environment or reward
+location again), and do not mix instructions from the other mode.

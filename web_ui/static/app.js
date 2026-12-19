@@ -318,6 +318,14 @@
       media.src = v.src;
       fig.appendChild(media);
     }
+    // Abstract-mode workspaces: the trajectory is a short text description
+    // (bold headline + optional italic detail), shown in place of a video.
+    if (v.text) {
+      const box = document.createElement("div");
+      box.className = "viz-text";
+      box.innerHTML = renderMarkdown(String(v.text));
+      fig.appendChild(box);
+    }
     if (v.caption) {
       const cap = document.createElement("figcaption");
       cap.textContent = v.caption;

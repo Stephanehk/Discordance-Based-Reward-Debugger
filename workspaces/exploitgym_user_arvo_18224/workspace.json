@@ -1,0 +1,7 @@
+{
+  "mode": "abstract",
+  "reasons": [
+    "imported from the abstract-trajectory repo: reward is a natural-language rubric (reward_rubric.md)"
+  ],
+  "detected_at": "2026-12-19T03:22:44+00:00"
+}

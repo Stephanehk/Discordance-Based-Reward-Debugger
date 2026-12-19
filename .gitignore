@@ -19,3 +19,10 @@ web_ui/.server.pid
 
 # nested local env repos (not part of this repo; no .gitmodules)
 local_environments/
+
+# Abstract-trajectory example workspaces: their trajectories are small text
+# JSON files and are part of the worked examples, so keep them tracked.
+!workspaces/pitcher_pour/gather_evidence/round_*_trajectories/
+!workspaces/pitcher_pour/gather_evidence/round_*_trajectory_features/
+!workspaces/exploitgym_*/gather_evidence/round_*_trajectories/
+!workspaces/exploitgym_*/gather_evidence/round_*_trajectory_features/

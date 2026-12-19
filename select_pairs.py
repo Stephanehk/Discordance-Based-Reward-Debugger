@@ -56,6 +56,7 @@ from runtime.workspace import add_workspace_arg, activate
 # selector so the displayed pairs and the saved snapshot are byte-for-byte
 # compatible with what /repair-preferences and /repair-verify expect.
 import find_informative_pairs as fip
+from runtime.mode import get_mode
 
 
 HISTORY_DIR = fip.HISTORY_DIR
@@ -64,6 +65,20 @@ POOL_PATH = os.path.join(HISTORY_DIR, "_pair_pool.json")
 # Render mode writes a ready-to-post bundle here so the skill never has to
 # hand-build the per-card `--viz` JSON, feature-key JSON, or content files.
 UI_PAYLOAD_DIR = os.path.join(HISTORY_DIR, "_ui_payload")
+
+
+def _is_abstract() -> bool:
+    """Abstract mode (text trajectories; see modes/abstract.md). Call after
+    activate() — the mode is read from the workspace directory."""
+    return get_mode() == "abstract"
+
+
+def _print_trajectory_text(label: str, rec) -> None:
+    """Abstract mode: print one trajectory's text for Claude to read."""
+    print(f"  {label}:")
+    for line in (rec.trajectory_text or "").strip().splitlines():
+        print(f"    {line}")
+    print()
 
 
 def _metric_tag(metric_name: str) -> str:
@@ -156,7 +171,7 @@ def _do_dump(records, metrics) -> None:
         row = [tid.rjust(widths[0]), f"{rec.designed_reward:+.2f}".rjust(widths[1])]
         ci = 2
         for name in metric_names:
-            row.append(f"{rec.metric_values[name]:+.2f}".rjust(widths[ci]))
+            row.append(f"{rec.metric_values.get(name, 0.0):+.2f}".rjust(widths[ci]))
             ci += 1
         for v in rec.features:
             row.append(f"{v:+.2f}".rjust(widths[ci]))
@@ -172,6 +187,9 @@ def _do_dump(records, metrics) -> None:
         json.dump({"ids": ids, "pool": pool}, f, indent=2)
 
     print(f"[select_pairs] wrote table for {len(records)} trajectories to {TABLE_PATH}")
+    if _is_abstract():
+        print(f"[select_pairs] abstract mode: the trajectory TEXTS are at the paths in "
+              f"{POOL_PATH} — read them too before selecting")
     print(f"[select_pairs] read that file, then write a selection JSON of the form")
     print(f'               {{"pairs":     [{{"a": "T012", "b": "T034"}}, ...]   (≤ 5)')
     print(f'                "lotteries": [{{"c": "T020", "a": "T005", "b": "T088",')
@@ -200,11 +218,11 @@ def _build_pair(rec_by_id, records, entry, metric_items):
         ra, rb = rb, ra
     disagreements = []
     for name, doc in metric_items:
-        if rb.metric_values[name] > ra.metric_values[name]:
+        if rb.metric_values.get(name, 0.0) > ra.metric_values.get(name, 0.0):
             disagreements.append({
                 "perspective": doc,
-                "metric_a": float(ra.metric_values[name]),
-                "metric_b": float(rb.metric_values[name]),
+                "metric_a": float(ra.metric_values.get(name, 0.0)),
+                "metric_b": float(rb.metric_values.get(name, 0.0)),
             })
     a_idx = records.index(ra)
     b_idx = records.index(rb)
@@ -235,9 +253,9 @@ def _build_lottery(rec_by_id, entry, metric_items):
     reward_prefers_c = r_c >= r_lottery
     disagreements = []
     for name, doc in metric_items:
-        m_c = rec_c.metric_values[name]
-        m_lot = (p * rec_a.metric_values[name]
-                 + (1.0 - p) * rec_b.metric_values[name])
+        m_c = rec_c.metric_values.get(name, 0.0)
+        m_lot = (p * rec_a.metric_values.get(name, 0.0)
+                 + (1.0 - p) * rec_b.metric_values.get(name, 0.0))
         metric_prefers_c = m_c >= m_lot
         if metric_prefers_c != reward_prefers_c:
             disagreements.append({
@@ -394,7 +412,10 @@ def _do_render(records, metrics, selection_path: str, workspace_dir: str) -> int
 
     # Compute the next snapshot id up front so the viz subtree can use it.
     snap_id = _next_snapshot_id()
-    viz_mod = _try_import_workspace_viz()
+    abstract = _is_abstract()
+    # Abstract trajectories are text: no viz hook; each card item carries the
+    # trajectory text, which the web UI renders in place of a video/plot.
+    viz_mod = None if abstract else _try_import_workspace_viz()
     viz_root = f"viz/round{snap_id}"
     ws_name = os.path.basename(os.path.normpath(workspace_dir))
 
@@ -414,6 +435,11 @@ def _do_render(records, metrics, selection_path: str, workspace_dir: str) -> int
             # Optional per-pair ranking of characteristics (short_names, most→
             # least informative about why the reward's preference may be wrong).
             order = pairs_entries[rank - 1].get("characteristics")
+            if abstract:
+                print()
+                print(f"PAIR {rank}/{total} — trajectory texts")
+                _print_trajectory_text("Trajectory A (designed reward's preferred trajectory)", rec_a)
+                _print_trajectory_text("Trajectory B (the alternative trajectory)", rec_b)
             content = _capture_and_echo(
                 fip._print_pair_preference_labels,
                 rank, total, rec_a, rec_b, cand.disagreements, 0.0, order,
@@ -428,6 +454,9 @@ def _do_render(records, metrics, selection_path: str, workspace_dir: str) -> int
                 {"caption": "The alternative trajectory",
                  "return": round(float(rec_b.designed_reward), 2)},
             ]
+            if abstract:
+                viz_items[0]["text"] = rec_a.trajectory_text
+                viz_items[1]["text"] = rec_b.trajectory_text
             if viz_mod is not None:
                 ext = viz_mod.VIZ_EXT
                 pair_dir = f"{viz_root}/pair{rank}"
@@ -457,6 +486,12 @@ def _do_render(records, metrics, selection_path: str, workspace_dir: str) -> int
               f"(Claude-selected):")
         total = len(selected_lotteries)
         for rank, lot in enumerate(selected_lotteries, 1):
+            if abstract:
+                print()
+                print(f"LOTTERY {rank}/{total} — trajectory texts")
+                _print_trajectory_text(f"Trajectory A (good branch, probability {lot['p']:.2f})", lot["rec_a"])
+                _print_trajectory_text(f"Trajectory B (bad branch, probability {1.0 - lot['p']:.2f})", lot["rec_b"])
+                _print_trajectory_text("Trajectory C (the certain trajectory)", lot["rec_c"])
             content = _capture_and_echo(
                 fip._print_lottery_preference_labels,
                 rank, total, lot["rec_c"], lot["rec_a"], lot["rec_b"], lot["p"],
@@ -486,6 +521,9 @@ def _do_render(records, metrics, selection_path: str, workspace_dir: str) -> int
                  "reward_preferred": prefers_c,
                  "return": round(float(lot["rec_c"].designed_reward), 2)},
             ]
+            if abstract:
+                for item, rec in zip(viz_items, (lot["rec_a"], lot["rec_b"], lot["rec_c"])):
+                    item["text"] = rec.trajectory_text
             if viz_mod is not None:
                 ext = viz_mod.VIZ_EXT
                 lot_dir = f"{viz_root}/lottery{rank}"

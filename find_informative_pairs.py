@@ -37,24 +37,40 @@ from datetime import datetime
 import numpy as np
 
 from runtime.workspace import add_workspace_arg, activate
-from runtime.trajectory_io import (
-    iter_all_trajectory_files,
-    iter_round_trajectory_files,
-    load_trajectory,
-    list_rounds,
-)
+from runtime.mode import get_mode
+from runtime import trajectory_io as _concrete_io
+from runtime import abstract_io as _abstract_io
+from runtime.trajectory_io import list_rounds  # same round-dir layout in both modes
 from runtime.compute_features import features_path_for
+
+
+def _io():
+    """Trajectory storage for the active workspace's mode (pickles vs text JSON)."""
+    return _abstract_io if get_mode() == "abstract" else _concrete_io
+
+
+def iter_all_trajectory_files():
+    return _io().iter_all_trajectory_files()
+
+
+def iter_round_trajectory_files(k):
+    return _io().iter_round_trajectory_files(k)
+
+
+def load_trajectory(path):
+    return _io().load_trajectory(path)
 
 
 @dataclass
 class TrajRecord:
     path: str
     metadata: dict
-    trajectory: list           # list of (obs, action, next_obs)
+    trajectory: list           # concrete: list of (obs, action, next_obs); abstract: []
     designed_reward: float
     metric_values: dict        # name -> float
     features: list[float]
     feature_names: list
+    trajectory_text: str = ""  # abstract mode: the text of the abstract trajectory
 
 
 @dataclass
@@ -72,7 +88,12 @@ def _load_designed_reward_fn():
 
 
 def _load_performance_metrics() -> list[tuple[str, callable, str]]:
-    """Return [(name, fn, docstring), ...] in module order."""
+    """Return [(name, fn, docstring), ...] in module order.
+
+    In abstract mode each `performance_metric_*` is a declaration stub (never
+    called): Claude scores each perspective by hand and stores the value in the
+    features sidecar's `metric_values`; only the names and docstrings are used.
+    """
     mod = importlib.import_module("candidate_performance_metrics.performance_metrics")
     metrics = []
     for name, obj in vars(mod).items():
@@ -93,6 +114,47 @@ def _read_features_for(traj_path: str):
     return payload["features"], payload["names"]
 
 
+def _load_records_abstract(paths: list[str]) -> list[TrajRecord]:
+    """Abstract mode: every score was written to disk by Claude (see
+    modes/abstract.md). Trajectories not yet fully scored are skipped."""
+    metric_names = [name for (name, _fn, _doc) in _load_performance_metrics()]
+    records: list[TrajRecord] = []
+    skipped: list[str] = []
+    for path in paths:
+        data = _abstract_io.load_trajectory(path)
+        text = data.get("trajectory_text", "")
+        if not text:
+            continue
+        feat_path = _abstract_io.features_path_for(path)
+        rew_path = _abstract_io.rewards_path_for(path)
+        if not (os.path.exists(feat_path) and os.path.exists(rew_path)):
+            skipped.append(path)
+            continue
+        with open(feat_path) as f:
+            fp = json.load(f)
+        with open(rew_path) as f:
+            rp = json.load(f)
+        feats, names, m_vals = fp.get("features"), fp.get("names"), fp.get("metric_values") or {}
+        r_total = rp.get("designed_reward")
+        if feats is None or r_total is None or not m_vals:
+            skipped.append(path)
+            continue
+        records.append(TrajRecord(
+            path=path,
+            metadata=data.get("metadata", {}),
+            trajectory=[],
+            designed_reward=float(r_total),
+            metric_values={n: float(m_vals[n]) for n in metric_names if n in m_vals},
+            features=[float(x) for x in feats],
+            feature_names=names or [],
+            trajectory_text=text,
+        ))
+    if skipped:
+        print(f"[load_records] WARNING: skipped {len(skipped)} trajectory(ies) "
+              f"missing features/perspectives/reward on disk.")
+    return records
+
+
 def load_records(rounds: list[int] | None) -> list[TrajRecord]:
     if rounds is None:
         paths = list(iter_all_trajectory_files())
@@ -104,6 +166,9 @@ def load_records(rounds: list[int] | None) -> list[TrajRecord]:
 
     if not paths:
         raise RuntimeError("No trajectories found. Run /repair-round first.")
+
+    if get_mode() == "abstract":
+        return _load_records_abstract(paths)
 
     designed_reward_fn = _load_designed_reward_fn()
     metrics = _load_performance_metrics()
@@ -127,6 +192,14 @@ def load_records(rounds: list[int] | None) -> list[TrajRecord]:
             feature_names=names or [],
         ))
     return records
+
+
+def _print_traj_text_block(label: str, rec: "TrajRecord", indent: str = "    ") -> None:
+    """Print one abstract trajectory's text under a heading (abstract mode)."""
+    print(f"  {label}:")
+    for line in (rec.trajectory_text or "").strip().splitlines():
+        print(f"{indent}{line}")
+    print()
 
 
 def _ranks(values: list[float]) -> list[float]:
@@ -609,6 +682,10 @@ def _check_snapshots(records: list[TrajRecord]) -> int:
               f"current reward function:")
         total_u = len(unresolved_pairs)
         for idx, u in enumerate(unresolved_pairs, 1):
+            if u["rec_a"].trajectory_text:
+                _print_traj_text_block(f"PAIR {idx}/{total_u} (still disagreeing) — "
+                                       "Trajectory A (designed reward's preferred)", u["rec_a"])
+                _print_traj_text_block("Trajectory B (the alternative)", u["rec_b"])
             _print_pair_preference_labels(idx, total_u,
                                            u["rec_a"], u["rec_b"],
                                            u["disagreements"])
@@ -617,6 +694,12 @@ def _check_snapshots(records: list[TrajRecord]) -> int:
               f"disagree under the current reward function:")
         total_u = len(unresolved_lotteries)
         for idx, u in enumerate(unresolved_lotteries, 1):
+            if u["rec_a"].trajectory_text:
+                p_ = u["p"]
+                _print_traj_text_block(f"LOTTERY {idx}/{total_u} (still disagreeing) — "
+                                       f"Trajectory A (good branch, p={p_:.2f})", u["rec_a"])
+                _print_traj_text_block(f"Trajectory B (bad branch, p={1.0 - p_:.2f})", u["rec_b"])
+                _print_traj_text_block("Trajectory C (the certain trajectory)", u["rec_c"])
             _print_lottery_preference_labels(
                 idx, total_u,
                 u["rec_c"], u["rec_a"], u["rec_b"], u["p"],

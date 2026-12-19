@@ -1,11 +1,15 @@
 # Discordance-Based Reward Debugger
 
-> **Looking for the abstract-trajectory version?** The companion repo
-> [Discordance-Based-Reward-Debugger-Abstract](https://github.com/Stephanehk/Discordance-Based-Reward-Debugger-Abstract)
-> contains the codebase needed to debug reward functions with **abstract
-> trajectories** (short text descriptions of runs instead of simulator
-> rollouts) and **text-based reward functions** (natural-language rubrics
-> instead of Python), as we did for the ExploitGym experiments.
+> **Real or abstract trajectories — chosen for you.** This repo now
+> handles both settings. When the reward is a Python function of a
+> runnable Gym environment, the tool rolls out policies and shows you
+> **real trajectories**. When the reward is **written in natural language**
+> (a rubric, grading doc, or LLM-judge prompt) **or the policy is a
+> language model / agentic system**, it instead works with **abstract
+> trajectories** — short text descriptions of runs that Claude writes and
+> scores — as we did for the ExploitGym experiments. `/repair-setup` (or
+> the Claude Code installer) detects which applies, tells you why, and
+> lets you override it. See [Real vs. abstract trajectories](#real-vs-abstract-trajectories).
 
 A tool for debugging reward functions. The tool inputs a candidate reward function implemented in Python and the environment source code, and then construct comparisons where it hypothesizes your preferences will most likely differ from the ranking induced by candidate reward function. In lite of those hypotheses, you can update your reward function as you see fit. 
 
@@ -37,6 +41,27 @@ you to double check both, sets up how trajectories are shown, opens the
 tool's page, and runs the tool from the same session. The instructions it follows are in
 [`docs/for_claude.md`](docs/for_claude.md). The rest of this README is the
 manual version.
+
+---
+
+## Real vs. abstract trajectories
+
+| | Real trajectories | Abstract trajectories |
+|---|---|---|
+| Used when | runnable Gym/Gymnasium env + Python reward | reward written in natural language, **or** a language-model / agentic policy |
+| Environment | `env_config.py` with `make_env()` | `env_config.py` with two strings: `TASK_DESCRIPTION`, `AGENT_MONITOR` |
+| Reward | `designed_reward_fn(obs, act, next_obs)` in Python | `reward_rubric.md`, a natural-language scoring rubric |
+| Trajectories | rolled out in the environment; shown as videos or plots | written in text by Claude; shown as text |
+
+Everything else — the web page, the slash commands, the characteristics,
+the trajectory pairs and lotteries, and checking which disagreements an
+edit fixed — works the same way. The decision is recorded per workspace in
+`workspaces/<name>/workspace.json`; the rule is in
+[`prompts/trajectory_mode_detection.md`](prompts/trajectory_mode_detection.md).
+Worked abstract examples: `workspaces/pitcher_pour/` and the three
+ExploitGym tasks `workspaces/exploitgym_*/`. The rest of this README
+describes the real-trajectory setup; the abstract contract is in
+[`modes/abstract.md`](modes/abstract.md).
 
 ---
 
@@ -223,7 +248,8 @@ currently says.
 
 ```
 automated_reward_repairer/
-├── CLAUDE.md                  # the contracts every authored file must satisfy
+├── CLAUDE.md                  # shared rules for Claude (web UI, tone, chaining, modes)
+├── modes/                     # per-mode contracts: concrete.md (real), abstract.md (text)
 ├── README.md
 ├── select_pairs.py            # dump the run table / render the chosen comparisons
 ├── find_informative_pairs.py  # legacy selector + snapshot re-scoring for /repair-verify
@@ -231,6 +257,9 @@ automated_reward_repairer/
 │
 ├── runtime/                   # environment-agnostic plumbing
 │   ├── workspace.py           #   the --workspace flag: import paths + working dir
+│   ├── mode.py                #   which kind of trajectories a workspace uses (workspace.json)
+│   ├── detect_mode_signals.py #   evidence scan used when deciding that
+│   ├── abstract_io.py         #   abstract trajectories: text JSON + score files
 │   ├── env_loader.py          #   build the env; smooth over gym/gymnasium differences
 │   ├── rollout.py             #   run one policy for one episode
 │   ├── compute_features.py    #   turn saved runs into characteristics
@@ -242,7 +271,9 @@ automated_reward_repairer/
 │   ├── reward_decomposition_prompt.md
 │   ├── trajectory_features_prompt.md
 │   ├── data_collection_policy_prompt.md
-│   └── performance_metrics_prompt.md
+│   ├── performance_metrics_prompt.md
+│   ├── trajectory_mode_detection.md   # real vs. abstract decision rule
+│   └── abstract/                      # the abstract-trajectory versions of the prompts
 │
 ├── web_ui/                    # the local page: FastAPI server + the CLI skills post through
 ├── slurm_scripts/             # cluster rollouts for slow environments

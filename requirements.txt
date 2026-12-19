@@ -1,6 +1,10 @@
 numpy
 gymnasium
 
+# Web UI (both modes)
+fastapi
+uvicorn
+
 # Per-workspace deps (install only the ones you use):
 # highway-env  # workspaces/merge
 
